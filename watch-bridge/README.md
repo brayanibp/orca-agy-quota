@@ -160,29 +160,30 @@ Once enabled:
 2. `X-API-Token: <READ_TOKEN>`
 3. `?token=<READ_TOKEN>` query parameter (for Watch apps that only accept a URL)
 
-### Recommended Field Mappings
+### Recommended Apps & Field Mappings
 
-- **JSON Complication** (supports custom headers):
-  - URL: `https://agy-quota-watch-bridge.<subdomain>.workers.dev/quota`
-  - Header: `Authorization: Bearer <READ_TOKEN>`
+- **Complica** *(recommended for native Apple Watch complications — Free tier gives 1 JSON source + 2 native complications + 15m refresh; Pro is a one-time unlock, no subscription)*:
+  - URL: `https://agy-quota-watch-bridge.<subdomain>.workers.dev/quota?token=<READ_TOKEN>` (use a dedicated `READ_TOKEN`, never `SYNC_TOKEN`!)
   - **Rectangular / Modular Large:** Line 1 → `line1`, Line 2 → `line2`
   - **Inline / Corner:** `compact` (e.g. `G 98/86 · 3P 98/98`)
-  - **Circular Gauge:** Value → `minPercent` (`0..100`)
-- **ComplicaJSON / Widgy:**
-  - URL: `https://agy-quota-watch-bridge.<subdomain>.workers.dev/quota?token=<READ_TOKEN>` (use a dedicated `READ_TOKEN`, never `SYNC_TOKEN`!)
-  - Map `line1` + `line2` (rectangular), `compact` (inline), or individual `gemini5hText` / `geminiWeeklyText` / `claude5hText` / `claudeWeeklyText` fields.
+  - **Circular Gauge:** `minPercent` (`0..100`)
+- **Widgy** *(recommended for iPhone Home / Lock Screen widgets — 1 active slot per iPhone category is free, one-time unlocks for extra slots; note that Widgy's Apple Watch mode uses its full-screen Watchy app rather than native watch-face complications, and `Inline Widgy Slot` is for the iPhone Lock Screen)*:
+  - Data source → **JSON Endpoint** → `https://agy-quota-watch-bridge.<subdomain>.workers.dev/quota?token=<READ_TOKEN>`
+  - Map `line1` + `line2` (Small/Medium widget), `compact` (Lock Screen `Inline`), or individual `gemini5hText` / `geminiWeeklyText` / `claude5hText` / `claudeWeeklyText` fields.
+- **ComplicaJSON / JSON Complication** *(alternative dedicated Watch apps; note that `JSON Complication` supports `Authorization: Bearer <READ_TOKEN>` and free iPhone Test Feed, but requires an annual subscription for live Apple Watch complications — set Data Type to **Text** for `compact`/`line1`/`line2`, or **Number** with `%` and range `0..100` for `minPercent`/`gemini5h`)*
 
 ---
 
 ## 4. Option C — Apple Shortcuts & Siri (`GET /quota?format=text`)
 
-Build a 2-step Shortcut named **"AGY Quota"** (syncs automatically to iPhone & Apple Watch via iCloud):
+Build a 2-step Shortcut named **"AGY Quota"** (easiest to build in the **macOS Shortcuts** app — iCloud syncs it automatically to iPhone & Apple Watch):
 
 1. **Get Contents of URL**
    - URL: `https://agy-quota-watch-bridge.<subdomain>.workers.dev/quota?format=text`
    - Method: `GET`
    - Headers: `Authorization` → `Bearer <READ_TOKEN>`
-2. **Show Result** (or **Speak Text** if you prefer hands-free Siri readout) → *Contents of URL*
+2. **Show Content** *(called **Show Result** on older macOS/iOS, or use **Show Alert** / **Speak Text**)* → *Contents of URL*
+3. Open the Shortcut details icon **`(i)`** and enable **Show on Apple Watch**.
 
 Output returned by `GET /quota?format=text`:
 
