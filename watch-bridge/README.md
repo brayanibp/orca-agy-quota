@@ -20,6 +20,13 @@ cd watch-bridge
 cp wrangler.toml.example wrangler.toml
 ```
 
+### Authenticate Wrangler (first time only)
+
+```bash
+npx wrangler login
+npx wrangler whoami
+```
+
 ### Create the KV namespace
 
 ```bash

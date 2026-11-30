@@ -35,7 +35,7 @@ AGY Gemini 99% 5h • 88% W  Claude/GPT 50% 5h • 90% W
 ## Install (macOS & Linux)
 
 ```bash
-git clone https://github.com/<your-org>/orca-agy-quota.git
+git clone https://github.com/brayanibp/orca-agy-quota.git
 cd orca-agy-quota
 ./install.sh
 ```
