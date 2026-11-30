@@ -43,10 +43,20 @@ export interface PassiveCaptureStatus {
   stackWithDefault?: boolean
 }
 
+export interface WatchBridgeStatus {
+  configured: boolean
+  enabled: boolean
+  configPath: string
+  url?: string
+  lastSyncedAt: number | null
+  lastError: string | null
+}
+
 export interface QuotaState {
   snapshot: QuotaSnapshot | null
   snapshotPath: string
   passiveCapture: PassiveCaptureStatus
+  watchBridge: WatchBridgeStatus
   refreshing: boolean
   cooldownUntil: number | null
   lastError: string | null

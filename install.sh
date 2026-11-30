@@ -6,8 +6,10 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CAPTURE_SRC="$SCRIPT_DIR/scripts/agy-quota-capture.sh"
+SYNC_SRC="$SCRIPT_DIR/scripts/sync-watch-bridge.py"
 AGY_CONFIG_DIR="${AGY_CONFIG_DIR:-$HOME/.gemini/antigravity-cli}"
 CAPTURE_DEST="$AGY_CONFIG_DIR/agy-quota-capture.sh"
+SYNC_DEST="$AGY_CONFIG_DIR/sync-watch-bridge.py"
 SETTINGS_FILE="$AGY_CONFIG_DIR/settings.json"
 ORCA_BIN="${ORCA_CLI_COMMAND:-orca}"
 
@@ -181,6 +183,9 @@ PY
 
   if [ "$DRY_RUN" -eq 1 ]; then
     info "[dry-run] Would install capture script to $CAPTURE_DEST (chmod 0755)"
+    if [ -f "$SYNC_SRC" ]; then
+      info "[dry-run] Would install optional watch sync helper to $SYNC_DEST (chmod 0755)"
+    fi
     case "$ACTION" in
       already_configured)
         info "[dry-run] $SETTINGS_FILE already has agy-quota statusLine configured (no changes needed)"
@@ -197,6 +202,11 @@ PY
     cp "$CAPTURE_SRC" "$CAPTURE_DEST"
     chmod 0755 "$CAPTURE_DEST"
     info "Installed passive capture script to $CAPTURE_DEST"
+    if [ -f "$SYNC_SRC" ]; then
+      cp "$SYNC_SRC" "$SYNC_DEST"
+      chmod 0755 "$SYNC_DEST"
+      info "Installed optional watch sync helper to $SYNC_DEST (inactive unless watch-sync.json is configured)"
+    fi
 
     if [ "$ACTION" = "already_configured" ]; then
       info "$SETTINGS_FILE already configured for agy-quota passive capture."

@@ -20,11 +20,20 @@ const BASE_PASSIVE_MISSING = {
   reason: 'no_statusline' as const
 }
 
+const BASE_WATCH_UNCONFIGURED = {
+  configured: false,
+  enabled: false,
+  configPath: '/Users/dev/.gemini/antigravity-cli/watch-sync.json',
+  lastSyncedAt: null,
+  lastError: null
+}
+
 function makeState(overrides: Partial<QuotaState>): QuotaState {
   return {
     snapshot: null,
     snapshotPath: '/Users/dev/.gemini/antigravity-cli/quota-snapshot.json',
     passiveCapture: BASE_PASSIVE_OK,
+    watchBridge: BASE_WATCH_UNCONFIGURED,
     refreshing: false,
     cooldownUntil: null,
     lastError: null,

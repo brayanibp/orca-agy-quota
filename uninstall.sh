@@ -6,6 +6,7 @@ set -euo pipefail
 
 AGY_CONFIG_DIR="${AGY_CONFIG_DIR:-$HOME/.gemini/antigravity-cli}"
 CAPTURE_DEST="$AGY_CONFIG_DIR/agy-quota-capture.sh"
+SYNC_DEST="$AGY_CONFIG_DIR/sync-watch-bridge.py"
 SETTINGS_FILE="$AGY_CONFIG_DIR/settings.json"
 SNAPSHOT_FILE="${AGY_QUOTA_SNAPSHOT_PATH:-$AGY_CONFIG_DIR/quota-snapshot.json}"
 ORCA_BIN="${ORCA_CLI_COMMAND:-orca}"
@@ -61,7 +62,7 @@ warn() {
   printf '[agy-quota] Warning: %s\n' "$*" >&2
 }
 
-# 1. Remove capture script
+# 1. Remove capture script and optional watch sync helper (preserves user watch-sync.json)
 if [ -f "$CAPTURE_DEST" ]; then
   if [ "$DRY_RUN" -eq 1 ]; then
     info "[dry-run] Would remove $CAPTURE_DEST"
@@ -71,6 +72,15 @@ if [ -f "$CAPTURE_DEST" ]; then
   fi
 else
   info "Capture script not present at $CAPTURE_DEST (skipping)"
+fi
+
+if [ -f "$SYNC_DEST" ]; then
+  if [ "$DRY_RUN" -eq 1 ]; then
+    info "[dry-run] Would remove $SYNC_DEST"
+  else
+    rm -f "$SYNC_DEST"
+    info "Removed $SYNC_DEST"
+  fi
 fi
 
 # 2. Clean statusLine from settings.json ONLY if it points to agy-quota-capture.sh

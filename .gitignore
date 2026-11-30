@@ -4,6 +4,15 @@
 # Dependencies
 node_modules/
 
+# Cloudflare Wrangler local state, secrets & personal config
+.wrangler/
+.dev.vars
+watch-bridge/wrangler.toml
+
+# Python cache
+__pycache__/
+*.pyc
+
 # OS & editor junk
 .DS_Store
 Thumbs.db

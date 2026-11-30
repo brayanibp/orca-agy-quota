@@ -22,7 +22,10 @@ const ENV_KEYS = [
   'AGY_QUOTA_PROBE_SCRIPT',
   'AGY_QUOTA_PYTHON',
   'AGY_QUOTA_COOLDOWN_MS',
-  'AGY_QUOTA_PROBE_TIMEOUT_S'
+  'AGY_QUOTA_PROBE_TIMEOUT_S',
+  'AGY_WATCH_SYNC_CONFIG',
+  'AGY_WATCH_SYNC_STATE',
+  'AGY_WATCH_SYNC_SCRIPT'
 ] as const
 
 function saveAndSetEnv(overrides: Partial<Record<(typeof ENV_KEYS)[number], string | undefined>>) {
@@ -202,7 +205,9 @@ describe('worker passive capture and watching', () => {
     saveAndSetEnv({
       AGY_QUOTA_SNAPSHOT_PATH: snapshotPath,
       AGY_QUOTA_SETTINGS_PATH: settingsPath,
-      AGY_QUOTA_PROBE_SCRIPT: probeScript
+      AGY_QUOTA_PROBE_SCRIPT: probeScript,
+      AGY_WATCH_SYNC_CONFIG: path.join(missingDir, 'watch-sync.json'),
+      AGY_WATCH_SYNC_STATE: path.join(missingDir, '.watch-sync-state.json')
     })
 
     activeWorker = await mountWorker(workerModule)
@@ -218,6 +223,8 @@ describe('worker passive capture and watching', () => {
     assert.equal(state.snapshot, null)
     assert.equal(state.passiveCapture.configured, false)
     assert.equal(state.passiveCapture.reason, 'missing_settings')
+    assert.equal(state.watchBridge.configured, false)
+    assert.equal(state.watchBridge.enabled, false)
     assert.equal(fs.existsSync(probeCalledMarker), false)
     assert.deepEqual(activeWorker.refusals, [])
   })
@@ -241,7 +248,9 @@ describe('worker passive capture and watching', () => {
 
     saveAndSetEnv({
       AGY_QUOTA_SNAPSHOT_PATH: snapshotPath,
-      AGY_QUOTA_SETTINGS_PATH: settingsPath
+      AGY_QUOTA_SETTINGS_PATH: settingsPath,
+      AGY_WATCH_SYNC_CONFIG: path.join(dir, 'watch-sync.json'),
+      AGY_WATCH_SYNC_STATE: path.join(dir, '.watch-sync-state.json')
     })
 
     activeWorker = await mountWorker(workerModule)
@@ -312,7 +321,9 @@ os.replace(tmp, args.out)
       AGY_QUOTA_SNAPSHOT_PATH: snapshotPath,
       AGY_QUOTA_SETTINGS_PATH: settingsPath,
       AGY_QUOTA_PROBE_SCRIPT: probeScript,
-      AGY_QUOTA_COOLDOWN_MS: '60000'
+      AGY_QUOTA_COOLDOWN_MS: '60000',
+      AGY_WATCH_SYNC_CONFIG: path.join(dir, 'watch-sync.json'),
+      AGY_WATCH_SYNC_STATE: path.join(dir, '.watch-sync-state.json')
     })
 
     activeWorker = await mountWorker(workerModule)
@@ -356,7 +367,9 @@ os.replace(tmp, args.out)
     saveAndSetEnv({
       AGY_QUOTA_SNAPSHOT_PATH: snapshotPath,
       AGY_QUOTA_SETTINGS_PATH: settingsPath,
-      AGY_QUOTA_PROBE_SCRIPT: probeScript
+      AGY_QUOTA_PROBE_SCRIPT: probeScript,
+      AGY_WATCH_SYNC_CONFIG: path.join(dir, 'watch-sync.json'),
+      AGY_WATCH_SYNC_STATE: path.join(dir, '.watch-sync-state.json')
     })
 
     activeWorker = await mountWorker(workerModule)
@@ -366,6 +379,70 @@ os.replace(tmp, args.out)
     assert.ok(res.error?.includes('agy'))
     assert.equal(res.state.lastError, res.error)
     assert.equal(res.state.cooldownUntil, null)
+    assert.deepEqual(activeWorker.refusals, [])
+  })
+
+  test('triggers opt-in watch sync asynchronously on snapshot change without leaking token', async () => {
+    const dir = makeTempDir()
+    const snapshotPath = path.join(dir, 'quota-snapshot.json')
+    const settingsPath = path.join(dir, 'settings.json')
+    const watchConfigPath = path.join(dir, 'watch-sync.json')
+    const watchStatePath = path.join(dir, '.watch-sync-state.json')
+    const syncMarker = path.join(dir, 'sync-called.txt')
+    const mockSyncScript = path.join(dir, 'mock-sync.py')
+
+    fs.writeFileSync(
+      watchConfigPath,
+      JSON.stringify({
+        enabled: true,
+        url: 'https://agy-watch-bridge.example.workers.dev/ignored-path?secret=1',
+        token: 'super-secret-sync-token'
+      })
+    )
+    fs.writeFileSync(
+      mockSyncScript,
+      `
+import argparse, json, pathlib, time
+p = argparse.ArgumentParser()
+p.add_argument("--config")
+p.add_argument("--snapshot")
+p.add_argument("--state")
+args = p.parse_args()
+pathlib.Path(${JSON.stringify(syncMarker)}).write_text("synced")
+pathlib.Path(args.state).write_text(json.dumps({"lastDigest": "abc", "lastSyncedAt": int(time.time() * 1000), "lastError": None}))
+`.trim()
+    )
+
+    saveAndSetEnv({
+      AGY_QUOTA_SNAPSHOT_PATH: snapshotPath,
+      AGY_QUOTA_SETTINGS_PATH: settingsPath,
+      AGY_WATCH_SYNC_CONFIG: watchConfigPath,
+      AGY_WATCH_SYNC_STATE: watchStatePath,
+      AGY_WATCH_SYNC_SCRIPT: mockSyncScript
+    })
+
+    activeWorker = await mountWorker(workerModule)
+    const initial = await activeWorker.request('quota.get')
+    assert.equal(initial.watchBridge.configured, true)
+    assert.equal(initial.watchBridge.enabled, true)
+    assert.equal(initial.watchBridge.url, 'https://agy-watch-bridge.example.workers.dev')
+    assert.ok(!JSON.stringify(initial).includes('super-secret-sync-token'))
+    assert.equal(fs.existsSync(syncMarker), false)
+
+    // Write atomic snapshot -> fs.watch triggers async sync helper
+    const tmpPath = path.join(dir, '.quota-snapshot.tmp')
+    fs.writeFileSync(tmpPath, JSON.stringify(makeFullSnapshot()))
+    fs.renameSync(tmpPath, snapshotPath)
+
+    const deadline = Date.now() + 3000
+    while (Date.now() < deadline && !fs.existsSync(syncMarker)) {
+      await new Promise((r) => setTimeout(r, 40))
+    }
+    assert.equal(fs.existsSync(syncMarker), true)
+
+    const after = await activeWorker.request('quota.get')
+    assert.equal(typeof after.watchBridge.lastSyncedAt, 'number')
+    assert.equal(after.watchBridge.lastError, null)
     assert.deepEqual(activeWorker.refusals, [])
   })
 })

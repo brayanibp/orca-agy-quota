@@ -1,0 +1,45 @@
+# Copy this file to `wrangler.toml` (gitignored) and replace the KV namespace ID:
+#   cp wrangler.toml.example wrangler.toml
+#   npx wrangler kv namespace create QUOTA_KV
+
+name = "agy-quota-watch-bridge"
+main = "src/index.ts"
+compatibility_date = "2025-05-01"
+
+# Cloudflare Workers Free Tier: 1 Cron Trigger (max 5 on free tier).
+# Checks every 10 minutes whether a previously-low quota bucket reached its reset_time.
+# Uses 1 KV read per run and 0 KV writes when idle!
+[triggers]
+crons = ["*/10 * * * *"]
+
+[[kv_namespaces]]
+binding = "QUOTA_KV"
+id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+
+[vars]
+# Comma-separated descending integer percentages (1..99) that trigger low-quota push alerts.
+# Examples: "20,10" (default), "30,15,5", "25", or "" to disable threshold alerts.
+ALERT_THRESHOLDS = "20,10"
+
+# Set to "true" to notify when a bucket that dropped to/below the highest threshold
+# reaches its reset_time (via Cron) or recovers to >= 95% on a new snapshot.
+ALERT_ON_RESET = "true"
+
+# Comma-separated bucket IDs to monitor for alerts.
+ALERT_BUCKETS = "gemini-5h,gemini-weekly,3p-5h,3p-weekly"
+
+# Optional Pushover tuning (set PUSHOVER_TOKEN and PUSHOVER_USER via `wrangler secret put`):
+# PUSHOVER_DEVICE = "iphone"
+# PUSHOVER_PRIORITY = "0"
+# PUSHOVER_SOUND = "pushover"
+
+# Optional ntfy ($0 open-source fallback — can also be set via `wrangler secret put NTFY_URL`):
+# NTFY_URL = "https://ntfy.sh/your-hard-to-guess-topic"
+
+# Required & optional secrets (NEVER commit values here — set with `npx wrangler secret put`):
+#   npx wrangler secret put SYNC_TOKEN       # Required: Bearer token for POST /quota & POST /test-alert
+#   npx wrangler secret put READ_TOKEN       # Optional: read-only token for GET /quota (falls back to SYNC_TOKEN)
+#   npx wrangler secret put PUSHOVER_TOKEN   # Optional: Pushover application API token
+#   npx wrangler secret put PUSHOVER_USER    # Optional: Pushover user/group key
+#   npx wrangler secret put NTFY_URL         # Optional: secret ntfy topic URL
+#   npx wrangler secret put NTFY_TOKEN       # Optional: ntfy Bearer access token

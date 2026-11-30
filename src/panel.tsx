@@ -23,7 +23,13 @@ import {
   type KeyValueItem,
   type PanelContext
 } from 'orca'
-import type { PassiveCaptureStatus, QuotaBucket, QuotaSnapshot, QuotaState } from './protocol'
+import type {
+  PassiveCaptureStatus,
+  QuotaBucket,
+  QuotaSnapshot,
+  QuotaState,
+  WatchBridgeStatus
+} from './protocol'
 import {
   GEMINI_BUCKETS,
   THIRD_PARTY_BUCKETS,
@@ -324,6 +330,64 @@ function PassiveCaptureCard(props: { status: PassiveCaptureStatus }) {
   )
 }
 
+function WatchBridgeCard(props: { status: WatchBridgeStatus }) {
+  const { configured, enabled, lastSyncedAt, lastError } = props.status
+  const isConnected = configured && enabled
+
+  const badgeTone: 'success' | 'warning' | 'neutral' = isConnected
+    ? lastError
+      ? 'warning'
+      : 'success'
+    : 'neutral'
+  const badgeText = isConnected
+    ? lastError
+      ? 'Error de sincronización'
+      : 'Conectado'
+    : configured
+      ? 'Desactivado'
+      : 'No configurado (opcional)'
+
+  return (
+    <Card title="Watch Bridge">
+      <Stack gap="xs">
+        <Row justify="between" align="center" gap="sm">
+          <Text size="sm" weight="medium">
+            Apple Watch / alertas
+          </Text>
+          <Badge tone={badgeTone}>{badgeText}</Badge>
+        </Row>
+        {isConnected ? (
+          <>
+            {lastError ? (
+              <Text size="xs" muted>
+                {`Último error: ${lastError}`}
+              </Text>
+            ) : null}
+            {lastSyncedAt !== null ? (
+              <Text size="xs" muted>
+                {'Última sincronización: '}
+                <RelativeTime at={lastSyncedAt} format="long" muted />
+              </Text>
+            ) : (
+              <Text size="xs" muted>
+                Esperando próxima captura para sincronizar.
+              </Text>
+            )}
+          </>
+        ) : configured ? (
+          <Text size="xs" muted>
+            Sincronización pausada en watch-sync.json (sin tráfico de red).
+          </Text>
+        ) : (
+          <Text size="xs" muted>
+            Opcional: 100% local por defecto. Configura watch-bridge/setup-sync.sh para Apple Watch y alertas.
+          </Text>
+        )}
+      </Stack>
+    </Card>
+  )
+}
+
 export default function AgyQuotaPanel() {
   const loading = read(loadingAtom)
   const state = read(stateAtom)
@@ -435,6 +499,7 @@ export default function AgyQuotaPanel() {
       )}
 
       {state ? <PassiveCaptureCard status={state.passiveCapture} /> : null}
+      {state ? <WatchBridgeCard status={state.watchBridge} /> : null}
     </Stack>
   )
 }

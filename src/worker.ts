@@ -9,11 +9,13 @@ import {
   type PassiveCaptureStatus,
   type QuotaRefreshResult,
   type QuotaSnapshot,
-  type QuotaState
+  type QuotaState,
+  type WatchBridgeStatus
 } from './protocol'
 import { buildStatusBarPayload, formatStatusBarText, parseQuotaSnapshot } from './quota'
 
 const CAPTURE_SCRIPT_BASENAME = 'agy-quota-capture.sh'
+const WATCH_SYNC_SCRIPT_BASENAME = 'sync-watch-bridge.py'
 const DEFAULT_PROBE_TIMEOUT_SECONDS = 10
 const WATCH_DEBOUNCE_MS = 100
 const MAX_STDIO_BYTES = 16_384
@@ -24,19 +26,25 @@ interface WorkerRuntime {
   settingsPath: string
   scriptPath: string
   probeScriptPath: string
+  watchConfigPath: string
+  watchStatePath: string
+  watchSyncScriptPath: string
   pythonBin: string
   cooldownMs: number
   probeTimeoutSeconds: number
   snapshot: QuotaSnapshot | null
   passiveCapture: PassiveCaptureStatus
+  watchBridge: WatchBridgeStatus
   refreshing: boolean
   cooldownUntil: number | null
   lastError: string | null
   activeChild: ChildProcess | null
+  activeSyncChild: ChildProcess | null
   watcher: fs.FSWatcher | null
   watchedPath: string | null
   debounceTimer: ReturnType<typeof setTimeout> | null
   lastStatusKey: string | null
+  lastObservedSnapshotKey: string | null
   disposed: boolean
 }
 
@@ -67,6 +75,27 @@ function resolveProbeScriptPath(): string {
   if (override) return path.resolve(override)
   const workerDir = path.dirname(fileURLToPath(import.meta.url))
   return path.resolve(workerDir, '..', 'scripts', 'probe-quota.py')
+}
+
+export function resolveWatchConfigPath(): string {
+  const override = process.env.AGY_WATCH_SYNC_CONFIG?.trim()
+  if (override) return path.resolve(override)
+  return path.join(resolveDefaultAgyDir(), 'watch-sync.json')
+}
+
+export function resolveWatchStatePath(): string {
+  const override = process.env.AGY_WATCH_SYNC_STATE?.trim()
+  if (override) return path.resolve(override)
+  return path.join(resolveDefaultAgyDir(), '.watch-sync-state.json')
+}
+
+function resolveWatchSyncScriptPath(): string {
+  const override = process.env.AGY_WATCH_SYNC_SCRIPT?.trim()
+  if (override) return path.resolve(override)
+  const workerDir = path.dirname(fileURLToPath(import.meta.url))
+  const bundled = path.resolve(workerDir, '..', 'scripts', WATCH_SYNC_SCRIPT_BASENAME)
+  if (fs.existsSync(bundled)) return bundled
+  return path.join(resolveDefaultAgyDir(), WATCH_SYNC_SCRIPT_BASENAME)
 }
 
 function resolveCooldownMs(): number {
@@ -191,6 +220,129 @@ export function inspectPassiveCapture(
   }
 }
 
+export function inspectWatchBridge(
+  configPath: string,
+  statePath: string
+): WatchBridgeStatus {
+  const base: WatchBridgeStatus = {
+    configured: false,
+    enabled: false,
+    configPath,
+    lastSyncedAt: null,
+    lastError: null
+  }
+
+  if (!fs.existsSync(configPath)) {
+    return base
+  }
+
+  let parsedConfig: unknown
+  try {
+    parsedConfig = JSON.parse(fs.readFileSync(configPath, 'utf8'))
+  } catch {
+    return base
+  }
+
+  if (typeof parsedConfig !== 'object' || parsedConfig === null || Array.isArray(parsedConfig)) {
+    return base
+  }
+
+  const cfg = parsedConfig as Record<string, unknown>
+  const rawUrl = typeof cfg.url === 'string' ? cfg.url.trim() : ''
+  const rawToken = typeof cfg.token === 'string' ? cfg.token.trim() : ''
+
+  let safeOrigin: string | undefined
+  if (rawUrl) {
+    try {
+      const u = new URL(rawUrl)
+      if (u.protocol === 'https:' || u.protocol === 'http:') {
+        safeOrigin = u.origin
+      }
+    } catch {
+      safeOrigin = undefined
+    }
+  }
+
+  const configured = Boolean(safeOrigin && rawToken)
+  const enabled = configured && cfg.enabled === true
+
+  let lastSyncedAt: number | null = null
+  let lastError: string | null = null
+  if (fs.existsSync(statePath)) {
+    try {
+      const parsedState = JSON.parse(fs.readFileSync(statePath, 'utf8')) as unknown
+      if (typeof parsedState === 'object' && parsedState !== null && !Array.isArray(parsedState)) {
+        const st = parsedState as Record<string, unknown>
+        if (typeof st.lastSyncedAt === 'number' && Number.isFinite(st.lastSyncedAt)) {
+          lastSyncedAt = st.lastSyncedAt
+        }
+        if (typeof st.lastError === 'string' && st.lastError.trim().length > 0) {
+          lastError = st.lastError.trim()
+        }
+      }
+    } catch {
+      // ignore invalid state file
+    }
+  }
+
+  return {
+    configured,
+    enabled,
+    configPath,
+    ...(safeOrigin ? { url: safeOrigin } : {}),
+    lastSyncedAt,
+    lastError
+  }
+}
+
+function snapshotChangeKey(snapshot: QuotaSnapshot | null): string | null {
+  if (!snapshot) return null
+  return JSON.stringify({
+    updatedAt: snapshot.updatedAt,
+    quota: snapshot.quota
+  })
+}
+
+function triggerWatchBridgeSync(rt: WorkerRuntime): void {
+  if (rt.disposed) return
+  if (!rt.snapshot) return
+  if (!rt.watchBridge.configured || !rt.watchBridge.enabled) return
+  if (rt.activeSyncChild) return
+  if (!fs.existsSync(rt.watchSyncScriptPath)) return
+
+  const args = [
+    rt.watchSyncScriptPath,
+    '--config',
+    rt.watchConfigPath,
+    '--snapshot',
+    rt.snapshotPath,
+    '--state',
+    rt.watchStatePath
+  ]
+
+  try {
+    const child = spawn(rt.pythonBin, args, {
+      stdio: 'ignore',
+      env: process.env
+    })
+    rt.activeSyncChild = child
+
+    const done = () => {
+      if (rt.activeSyncChild === child) {
+        rt.activeSyncChild = null
+      }
+      if (rt.disposed) return
+      rt.watchBridge = inspectWatchBridge(rt.watchConfigPath, rt.watchStatePath)
+      broadcastState(rt)
+    }
+
+    child.on('error', done)
+    child.on('close', done)
+  } catch {
+    // Watch bridge sync is strictly best-effort and non-blocking
+  }
+}
+
 function getStateSnapshot(rt: WorkerRuntime): QuotaState {
   const now = Date.now()
   const cooldownUntil = rt.cooldownUntil !== null && rt.cooldownUntil > now ? rt.cooldownUntil : null
@@ -198,6 +350,7 @@ function getStateSnapshot(rt: WorkerRuntime): QuotaState {
     snapshot: rt.snapshot,
     snapshotPath: rt.snapshotPath,
     passiveCapture: rt.passiveCapture,
+    watchBridge: rt.watchBridge,
     refreshing: rt.refreshing,
     cooldownUntil,
     lastError: rt.lastError
@@ -232,12 +385,25 @@ function broadcastState(rt: WorkerRuntime): void {
   }
 }
 
-async function refreshFromDisk(rt: WorkerRuntime, forceStatusBar = false): Promise<void> {
+async function refreshFromDisk(
+  rt: WorkerRuntime,
+  forceStatusBar = false,
+  allowWatchSync = false
+): Promise<void> {
   if (rt.disposed) return
   rt.snapshot = readSnapshotFromDisk(rt.snapshotPath)
   rt.passiveCapture = inspectPassiveCapture(rt.settingsPath, rt.scriptPath)
+  rt.watchBridge = inspectWatchBridge(rt.watchConfigPath, rt.watchStatePath)
   await syncStatusBar(rt, forceStatusBar)
   broadcastState(rt)
+
+  const nextSnapshotKey = snapshotChangeKey(rt.snapshot)
+  if (allowWatchSync && nextSnapshotKey && nextSnapshotKey !== rt.lastObservedSnapshotKey) {
+    rt.lastObservedSnapshotKey = nextSnapshotKey
+    triggerWatchBridgeSync(rt)
+  } else if (nextSnapshotKey !== rt.lastObservedSnapshotKey) {
+    rt.lastObservedSnapshotKey = nextSnapshotKey
+  }
 }
 
 function findExistingWatchTarget(targetDir: string): string | null {
@@ -277,6 +443,8 @@ function attachWatcher(rt: WorkerRuntime): void {
 
   const snapshotBase = path.basename(rt.snapshotPath)
   const settingsBase = path.basename(rt.settingsPath)
+  const watchConfigBase = path.basename(rt.watchConfigPath)
+  const watchStateBase = path.basename(rt.watchStatePath)
   const watchingExactDir = path.resolve(watchTarget) === path.resolve(desiredDir)
 
   try {
@@ -292,7 +460,13 @@ function attachWatcher(rt: WorkerRuntime): void {
         return
       }
 
-      if (name && name !== snapshotBase && name !== settingsBase) {
+      if (
+        name &&
+        name !== snapshotBase &&
+        name !== settingsBase &&
+        name !== watchConfigBase &&
+        name !== watchStateBase
+      ) {
         return
       }
       scheduleDiskReload(rt)
@@ -318,7 +492,7 @@ function scheduleDiskReload(rt: WorkerRuntime): void {
   }
   rt.debounceTimer = setTimeout(() => {
     rt.debounceTimer = null
-    void refreshFromDisk(rt)
+    void refreshFromDisk(rt, false, true)
   }, WATCH_DEBOUNCE_MS)
   if (typeof rt.debounceTimer.unref === 'function') {
     rt.debounceTimer.unref()
@@ -506,7 +680,7 @@ async function runManualRefresh(
     rt.lastError = null
     // Re-attach watcher in case probe created the snapshot directory for the first time
     attachWatcher(rt)
-    await refreshFromDisk(rt, true)
+    await refreshFromDisk(rt, true, true)
     return {
       ok: true,
       status: 'updated',
@@ -516,6 +690,7 @@ async function runManualRefresh(
 
   rt.lastError = outcome.error
   rt.passiveCapture = inspectPassiveCapture(rt.settingsPath, rt.scriptPath)
+  rt.watchBridge = inspectWatchBridge(rt.watchConfigPath, rt.watchStatePath)
   broadcastState(rt)
   return {
     ok: false,
@@ -533,6 +708,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   const snapshotPath = resolveSnapshotPath()
   const settingsPath = resolveSettingsPath()
   const scriptPath = resolveCaptureScriptPath()
+  const watchConfigPath = resolveWatchConfigPath()
+  const watchStatePath = resolveWatchStatePath()
+  const initialSnapshot = readSnapshotFromDisk(snapshotPath)
 
   const rt: WorkerRuntime = {
     orca,
@@ -540,19 +718,25 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     settingsPath,
     scriptPath,
     probeScriptPath: resolveProbeScriptPath(),
+    watchConfigPath,
+    watchStatePath,
+    watchSyncScriptPath: resolveWatchSyncScriptPath(),
     pythonBin: process.env.AGY_QUOTA_PYTHON?.trim() || 'python3',
     cooldownMs: resolveCooldownMs(),
     probeTimeoutSeconds: resolveProbeTimeoutSeconds(),
-    snapshot: readSnapshotFromDisk(snapshotPath),
+    snapshot: initialSnapshot,
     passiveCapture: inspectPassiveCapture(settingsPath, scriptPath),
+    watchBridge: inspectWatchBridge(watchConfigPath, watchStatePath),
     refreshing: false,
     cooldownUntil: null,
     lastError: null,
     activeChild: null,
+    activeSyncChild: null,
     watcher: null,
     watchedPath: null,
     debounceTimer: null,
     lastStatusKey: null,
+    lastObservedSnapshotKey: snapshotChangeKey(initialSnapshot),
     disposed: false
   }
   runtime = rt
@@ -563,6 +747,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   orca.panels.handle('quota.get', async () => {
     rt.snapshot = readSnapshotFromDisk(rt.snapshotPath)
     rt.passiveCapture = inspectPassiveCapture(rt.settingsPath, rt.scriptPath)
+    rt.watchBridge = inspectWatchBridge(rt.watchConfigPath, rt.watchStatePath)
     await syncStatusBar(rt)
     return getStateSnapshot(rt)
   })
@@ -602,5 +787,14 @@ export async function deactivate(): Promise<void> {
       // ignore
     }
     rt.activeChild = null
+  }
+
+  if (rt.activeSyncChild && !rt.activeSyncChild.killed) {
+    try {
+      rt.activeSyncChild.kill('SIGTERM')
+    } catch {
+      // ignore
+    }
+    rt.activeSyncChild = null
   }
 }

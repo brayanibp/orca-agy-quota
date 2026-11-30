@@ -109,6 +109,12 @@ exit 0
     const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'))
     assert.equal(settings.statusLine.command, '~/.gemini/antigravity-cli/agy-quota-capture.sh')
     assert.equal(settings.statusLine.stack_with_default, true)
+
+    // Watch sync helper was installed, while watch-sync.json was NOT created (100% local default)
+    const syncHelperPath = path.join(testHome, '.gemini', 'antigravity-cli', 'sync-watch-bridge.py')
+    const watchConfigPath = path.join(testHome, '.gemini', 'antigravity-cli', 'watch-sync.json')
+    assert.equal(fs.existsSync(syncHelperPath), true)
+    assert.equal(fs.existsSync(watchConfigPath), false)
   })
 
   test('prompts interactively [y/N] with approvalFingerprint and approves only when user answers y', () => {
@@ -263,5 +269,31 @@ exit 0
     assert.ok(uninst.stdout.includes('Preserved custom statusLine'))
     const after = JSON.parse(fs.readFileSync(settingsPath, 'utf8'))
     assert.equal(after.statusLine.command, '~/custom-statusline.sh')
+  })
+
+  test('uninstall.sh removes sync-watch-bridge.py while preserving user watch-sync.json', () => {
+    const root = makeTempDir()
+    const testHome = path.join(root, 'home')
+    const agyDir = path.join(testHome, '.gemini', 'antigravity-cli')
+    const syncHelperPath = path.join(agyDir, 'sync-watch-bridge.py')
+    const watchConfigPath = path.join(agyDir, 'watch-sync.json')
+
+    const inst = spawnSync(INSTALL_SH, ['--skip-plugin'], {
+      encoding: 'utf8',
+      env: { ...process.env, HOME: testHome }
+    })
+    assert.equal(inst.status, 0, inst.stderr)
+    assert.equal(fs.existsSync(syncHelperPath), true)
+
+    // Simulate user-created watch-sync.json
+    fs.writeFileSync(watchConfigPath, JSON.stringify({ enabled: true, url: 'https://x.workers.dev', token: 't' }))
+
+    const uninst = spawnSync(UNINSTALL_SH, ['--skip-plugin'], {
+      encoding: 'utf8',
+      env: { ...process.env, HOME: testHome }
+    })
+    assert.equal(uninst.status, 0, uninst.stderr)
+    assert.equal(fs.existsSync(syncHelperPath), false)
+    assert.equal(fs.existsSync(watchConfigPath), true)
   })
 })

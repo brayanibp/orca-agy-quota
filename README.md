@@ -82,7 +82,19 @@ cd orca-agy-quota
 - **Orca execution profile:** `trusted-worker` (required for reading `~/.gemini/antigravity-cli/quota-snapshot.json`, watching for atomic updates, updating the status bar, and running the opt-in manual refresh script).
 - **Orca host capabilities requested:** **None (`[]`)**.
 - **Data stored on disk:** `agy-quota-capture.sh` strips conversation IDs, titles, working directories, transcript paths, and cost data from `agy`'s `statusLine` payload. It writes **only** non-sensitive quota metadata (`email`, `plan_tier`, `model`, `quota`, `version`, `updatedAt`) atomically (`0600`) to `~/.gemini/antigravity-cli/quota-snapshot.json`.
-- **Network access:** None. All data comes exclusively from your local `agy` CLI.
+- **Network access:** **None by default.** All data stays 100% local unless you explicitly opt in to the self-hosted [Watch Bridge](./watch-bridge/README.md).
+
+## Optional: Apple Watch, Shortcuts & Push Alerts (`watch-bridge/`)
+
+Want your AGY quota on **Apple Watch complications** (`JSON Complication`, `ComplicaJSON`, `Widgy`), **Apple Shortcuts / Siri**, or **Pushover / `ntfy` low-quota & reset alerts**?
+
+This repository includes an optional, self-hosted Cloudflare Workers Free Tier bridge under [`watch-bridge/`](./watch-bridge/README.md):
+
+- **100% opt-in:** Zero network requests are ever made unless you explicitly create `~/.gemini/antigravity-cli/watch-sync.json` (`enabled: true`) using `./watch-bridge/setup-sync.sh`.
+- **Zero calls to Google:** Only sanitized quota percentages and reset timestamps are pushed to your own Cloudflare Worker (email is omitted by default).
+- **Free Tier friendly:** Single KV key (`state_v1`), client + server dedupe, and 0 KV writes on idle Cron runs.
+
+See [`watch-bridge/README.md`](./watch-bridge/README.md) for the complete deployment, complication, Shortcut, and Pushover/`ntfy` setup guide.
 
 ## Development & Verification
 
@@ -92,6 +104,7 @@ orca plugin validate . --json
 orca plugin test . --json
 orca plugin check . --json
 orca plugin inspect . --json
+node --test watch-bridge/test/*.test.ts
 ```
 
 ## Troubleshooting

@@ -59,6 +59,13 @@ function makeState(overrides: Partial<QuotaState> = {}): QuotaState {
       enabled: true,
       stackWithDefault: true
     },
+    watchBridge: {
+      configured: false,
+      enabled: false,
+      configPath: '/Users/dev/.gemini/antigravity-cli/watch-sync.json',
+      lastSyncedAt: null,
+      lastError: null
+    },
     refreshing: false,
     cooldownUntil: null,
     lastError: null,
@@ -196,6 +203,50 @@ describe('AGY Quota sidebar panel', () => {
     await panel.post('quota.updated', makeState())
     assert.ok(panel.find({ text: '99% restante' }))
     assert.ok(panel.find({ text: '50% restante' }))
+    assert.ok(panel.find({ text: 'No configurado (opcional)' }))
+    assert.deepEqual(panel.errors, [])
+    assert.deepEqual(panel.warnings, [])
+    assert.deepEqual(panel.refusals, [])
+  })
+
+  test('displays Watch Bridge connected and error states cleanly', async () => {
+    const connectedState = makeState({
+      watchBridge: {
+        configured: true,
+        enabled: true,
+        configPath: '/Users/dev/.gemini/antigravity-cli/watch-sync.json',
+        url: 'https://agy-quota-bridge.example.workers.dev',
+        lastSyncedAt: NOW - 15_000,
+        lastError: null
+      }
+    })
+
+    const host = mockHost({
+      requests: {
+        'quota.get': () => connectedState
+      }
+    })
+
+    panel = await mount(panelModule, { host })
+    assert.ok(panel.find({ text: 'Apple Watch / alertas' }))
+    assert.ok(panel.find({ text: 'Conectado' }))
+    assert.ok(panel.find({ text: /Última sincronización:/ }))
+
+    await panel.post(
+      'quota.updated',
+      makeState({
+        watchBridge: {
+          configured: true,
+          enabled: true,
+          configPath: '/Users/dev/.gemini/antigravity-cli/watch-sync.json',
+          url: 'https://agy-quota-bridge.example.workers.dev',
+          lastSyncedAt: NOW - 15_000,
+          lastError: 'HTTP 401'
+        }
+      })
+    )
+    assert.ok(panel.find({ text: 'Error de sincronización' }))
+    assert.ok(panel.find({ text: /HTTP 401/ }))
     assert.deepEqual(panel.errors, [])
     assert.deepEqual(panel.warnings, [])
     assert.deepEqual(panel.refusals, [])
