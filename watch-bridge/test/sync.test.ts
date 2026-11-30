@@ -317,6 +317,150 @@ describe('scripts/sync-watch-bridge.py', () => {
     assert.equal(strictRes.status, 1)
     assert.ok(strictRes.stderr.includes('HTTP 500'))
   })
+
+  test('build_ssl_context resolves fallback system CA bundle when Python default verify paths are missing without disabling TLS verification', async () => {
+    const dir = makeTempDir()
+    const fakeBundle = path.join(dir, 'ca-bundle.pem')
+    const envBundle = path.join(dir, 'env-ca.pem')
+    const defaultCaFile = path.join(dir, 'default-ca.pem')
+    const defaultCaDir = path.join(dir, 'default-certs')
+    fs.writeFileSync(fakeBundle, '')
+    fs.writeFileSync(envBundle, '')
+    fs.writeFileSync(defaultCaFile, '')
+    fs.mkdirSync(defaultCaDir)
+
+    const pyCode = `
+import importlib.util
+import json
+import os
+import ssl
+import sys
+import types
+from unittest import mock
+
+script_path, fake_bundle, env_bundle, default_cafile, default_capath = sys.argv[1:6]
+spec = importlib.util.spec_from_file_location("sync_watch_bridge", script_path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+assert list(mod.CA_BUNDLE_CANDIDATES) == [
+    "/etc/ssl/cert.pem",
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/opt/homebrew/etc/ca-certificates/cert.pem",
+    "/usr/local/etc/ca-certificates/cert.pem",
+]
+
+empty_paths = types.SimpleNamespace(cafile=None, capath=None)
+real_create = ssl.create_default_context
+
+def spy_create():
+    calls = []
+    def _fake(*args, **kwargs):
+        calls.append({"args": args, "kwargs": kwargs})
+        ctx = real_create()
+        return ctx
+    return calls, _fake
+
+# 1. Missing default verify paths + unset SSL_CERT_FILE -> picks first existing fallback CA bundle
+calls, fake_create = spy_create()
+with mock.patch.dict(os.environ, {}, clear=False):
+    os.environ.pop("SSL_CERT_FILE", None)
+    with mock.patch.object(mod.ssl, "get_default_verify_paths", return_value=empty_paths), \\
+         mock.patch.object(mod, "CA_BUNDLE_CANDIDATES", ("/nonexistent/ca1.pem", fake_bundle, "/nonexistent/ca2.pem")), \\
+         mock.patch.object(mod.ssl, "create_default_context", side_effect=fake_create):
+        ctx = mod.build_ssl_context()
+assert calls == [{"args": (), "kwargs": {"cafile": fake_bundle}}], calls
+assert ctx.verify_mode == ssl.CERT_REQUIRED
+assert ctx.check_hostname is True
+
+# 2. SSL_CERT_FILE set & exists -> uses default context without fallback override
+calls, fake_create = spy_create()
+with mock.patch.dict(os.environ, {"SSL_CERT_FILE": env_bundle}, clear=False), \\
+     mock.patch.object(mod.ssl, "get_default_verify_paths", return_value=empty_paths), \\
+     mock.patch.object(mod, "CA_BUNDLE_CANDIDATES", (fake_bundle,)), \\
+     mock.patch.object(mod.ssl, "create_default_context", side_effect=fake_create):
+    ctx = mod.build_ssl_context()
+assert calls == [{"args": (), "kwargs": {}}], calls
+assert ctx.verify_mode == ssl.CERT_REQUIRED
+assert ctx.check_hostname is True
+
+# 3. DefaultVerifyPaths.cafile exists -> uses default context without fallback override
+calls, fake_create = spy_create()
+with mock.patch.dict(os.environ, {}, clear=False):
+    os.environ.pop("SSL_CERT_FILE", None)
+    with mock.patch.object(mod.ssl, "get_default_verify_paths", return_value=types.SimpleNamespace(cafile=default_cafile, capath=None)), \\
+         mock.patch.object(mod, "CA_BUNDLE_CANDIDATES", (fake_bundle,)), \\
+         mock.patch.object(mod.ssl, "create_default_context", side_effect=fake_create):
+        ctx = mod.build_ssl_context()
+assert calls == [{"args": (), "kwargs": {}}], calls
+
+# 4. DefaultVerifyPaths.capath exists -> uses default context without fallback override
+calls, fake_create = spy_create()
+with mock.patch.dict(os.environ, {}, clear=False):
+    os.environ.pop("SSL_CERT_FILE", None)
+    with mock.patch.object(mod.ssl, "get_default_verify_paths", return_value=types.SimpleNamespace(cafile=None, capath=default_capath)), \\
+         mock.patch.object(mod, "CA_BUNDLE_CANDIDATES", (fake_bundle,)), \\
+         mock.patch.object(mod.ssl, "create_default_context", side_effect=fake_create):
+        ctx = mod.build_ssl_context()
+assert calls == [{"args": (), "kwargs": {}}], calls
+
+# 5. Neither default paths nor fallback candidates exist -> still returns strict verifying default context
+calls, fake_create = spy_create()
+with mock.patch.dict(os.environ, {}, clear=False):
+    os.environ.pop("SSL_CERT_FILE", None)
+    with mock.patch.object(mod.ssl, "get_default_verify_paths", return_value=empty_paths), \\
+         mock.patch.object(mod, "CA_BUNDLE_CANDIDATES", ("/nonexistent/ca1.pem",)), \\
+         mock.patch.object(mod.ssl, "create_default_context", side_effect=fake_create):
+        ctx = mod.build_ssl_context()
+assert calls == [{"args": (), "kwargs": {}}], calls
+assert ctx.verify_mode == ssl.CERT_REQUIRED
+assert ctx.check_hostname is True
+
+# 6. Real system CA bundle check (when present on host, e.g. /etc/ssl/cert.pem on macOS)
+real_candidate = next((p for p in mod.CA_BUNDLE_CANDIDATES if os.path.isfile(p)), None)
+if real_candidate:
+    with mock.patch.dict(os.environ, {}, clear=False):
+        os.environ.pop("SSL_CERT_FILE", None)
+        with mock.patch.object(mod.ssl, "get_default_verify_paths", return_value=empty_paths):
+            real_ctx = mod.build_ssl_context()
+    assert real_ctx.verify_mode == ssl.CERT_REQUIRED
+    assert real_ctx.check_hostname is True
+
+# 7. post_snapshot passes a verifying SSLContext to urllib.request.urlopen
+seen = {}
+class DummyResp:
+    status = 200
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+
+def fake_urlopen(req, timeout=None, context=None):
+    seen["context"] = context
+    return DummyResp()
+
+with mock.patch.object(mod.urllib.request, "urlopen", side_effect=fake_urlopen):
+    ok, err = mod.post_snapshot("https://example.invalid", "tok", {"quota": {}}, timeout=5.0)
+assert ok is True and err is None
+assert isinstance(seen["context"], ssl.SSLContext)
+assert seen["context"].verify_mode == ssl.CERT_REQUIRED
+assert seen["context"].check_hostname is True
+
+print(json.dumps({"ok": True, "realCandidate": real_candidate}))
+`
+
+    const res = await runCmd('python3', [
+      '-c',
+      pyCode,
+      SYNC_SCRIPT,
+      fakeBundle,
+      envBundle,
+      defaultCaFile,
+      defaultCaDir
+    ])
+    assert.equal(res.status, 0, res.stderr || res.stdout)
+    const parsed = JSON.parse(res.stdout.trim()) as { ok: boolean }
+    assert.equal(parsed.ok, true)
+  })
 })
 
 describe('agy-quota-capture.sh & setup-sync.sh integration', () => {

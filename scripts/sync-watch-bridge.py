@@ -16,6 +16,7 @@ import hashlib
 import json
 import math
 import os
+import ssl
 import sys
 import tempfile
 import time
@@ -30,6 +31,38 @@ except ImportError:  # pragma: no cover - non-POSIX fallback
 
 
 DEFAULT_AGY_DIR = os.path.join(os.path.expanduser("~"), ".gemini", "antigravity-cli")
+
+CA_BUNDLE_CANDIDATES = (
+    "/etc/ssl/cert.pem",
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/opt/homebrew/etc/ca-certificates/cert.pem",
+    "/usr/local/etc/ca-certificates/cert.pem",
+)
+
+
+def build_ssl_context() -> ssl.SSLContext:
+    """Build a verifying TLS context, falling back to standard system CA bundles.
+
+    Works around macOS python.org Framework builds where Python ships with
+    DefaultVerifyPaths(cafile=None, capath=None) even though /etc/ssl/cert.pem exists.
+    Never disables certificate verification or hostname checking.
+    """
+    ssl_cert_file = os.environ.get("SSL_CERT_FILE")
+    if ssl_cert_file and os.path.isfile(ssl_cert_file):
+        return ssl.create_default_context()
+
+    verify_paths = ssl.get_default_verify_paths()
+    if (verify_paths.cafile and os.path.isfile(verify_paths.cafile)) or (
+        verify_paths.capath and os.path.isdir(verify_paths.capath)
+    ):
+        return ssl.create_default_context()
+
+    for candidate in CA_BUNDLE_CANDIDATES:
+        if os.path.isfile(candidate):
+            return ssl.create_default_context(cafile=candidate)
+
+    return ssl.create_default_context()
 
 
 def default_config_path() -> str:
@@ -212,7 +245,7 @@ def post_snapshot(url: str, token: str, payload: dict[str, Any], timeout: float)
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=build_ssl_context()) as resp:
             status = getattr(resp, "status", 200)
             if 200 <= status < 300:
                 return True, None

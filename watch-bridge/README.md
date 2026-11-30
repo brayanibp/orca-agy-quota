@@ -13,7 +13,7 @@ An **optional, 100% opt-in, self-hosted** Cloudflare Worker + KV bridge for [`or
 
 ## 1. Deploy to Cloudflare Workers Free Tier
 
-Requirements: a free [Cloudflare](https://dash.cloudflare.com/) account and Node.js 18+ (`npx wrangler`).
+Requirements: a free [Cloudflare](https://dash.cloudflare.com/) account and Node.js 18+ (`npx wrangler`, or `pnpm dlx wrangler` if you use pnpm).
 
 ```bash
 cd watch-bridge
