@@ -279,18 +279,15 @@ except Exception:
 err = payload.get("error") or {}
 data = err.get("data") or {}
 code = err.get("code") or ""
-if code != "approval_required":
+if code not in ("approval_required", "approval_stale"):
     print(f"OTHER_CODE={code}")
     sys.exit(0)
 
-fingerprint = data.get("fingerprint") or ""
+fingerprint = data.get("approvalFingerprint") or data.get("fingerprint") or ""
 command = data.get("approveCommand") or data.get("command") or ""
-access = data.get("access") or data.get("capabilities") or data.get("grants") or []
 
 print(f"FINGERPRINT={fingerprint}")
 print(f"COMMAND={command}")
-print("ACCESS_JSON=" + json.dumps(access, ensure_ascii=False))
-print("DATA_JSON=" + json.dumps(data, ensure_ascii=False))
 PY
 )"
 
@@ -306,11 +303,40 @@ import sys
 
 payload = json.loads(sys.argv[1])
 data = (payload.get("error") or {}).get("data") or {}
-for key in ("execution", "capabilities", "access", "grants", "contributions", "warnings"):
+grants = data.get("grants") if isinstance(data.get("grants"), dict) else None
+
+printed = False
+if data.get("pluginKey"):
+    version = data.get("version")
+    suffix = f" (v{version})" if version else ""
+    print(f"  plugin: {data['pluginKey']}{suffix}")
+    printed = True
+
+if grants:
+    if grants.get("execution"):
+        desc = grants.get("executionDescription")
+        print(f"  execution: {grants['execution']}" + (f" — {desc}" if desc else ""))
+        printed = True
+    caps = grants.get("capabilities")
+    if caps is not None:
+        print(f"  capabilities: {json.dumps(caps, ensure_ascii=False)}")
+        printed = True
+    contribs = grants.get("contributions")
+    if contribs:
+        formatted = ", ".join(
+            f"{c.get('kind')}:{c.get('name')}" if isinstance(c, dict) else str(c)
+            for c in contribs
+        )
+        print(f"  contributions: {formatted}")
+        printed = True
+
+for key in ("execution", "capabilities", "access", "contributions", "warnings"):
     val = data.get(key)
-    if val:
+    if val is not None and val != [] and not (grants and key in grants):
         print(f"  {key}: {json.dumps(val, ensure_ascii=False)}")
-if not any(data.get(k) for k in ("execution", "capabilities", "access", "grants", "contributions")):
+        printed = True
+
+if not printed:
     print("  details:", json.dumps(data, ensure_ascii=False, indent=2))
 PY
       printf '\n'
@@ -341,6 +367,34 @@ PY
         exit 0
       fi
     fi
+  fi
+
+  # Handle already-installed cleanly when re-run
+  ALREADY_INSTALLED="$(python3 - "$INSTALL_JSON" <<'PY'
+import json
+import sys
+
+raw = sys.argv[1]
+try:
+    payload = json.loads(raw)
+except Exception:
+    if "already installed" in raw.lower():
+        print("YES")
+    sys.exit(0)
+
+err = payload.get("error") or {}
+code = str(err.get("code") or "").lower()
+msg = str(err.get("message") or "").lower()
+if code in ("already_installed", "plugin_already_installed") or "already installed" in msg:
+    print("YES")
+PY
+)"
+
+  if [ "$ALREADY_INSTALLED" = "YES" ]; then
+    info "Orca plugin 'agy-quota' is already installed."
+    info "To update or reinstall from this folder, run:"
+    printf '  %s plugin uninstall local.agy-quota --json && ./install.sh\n' "$ORCA_BIN"
+    exit 0
   fi
 
   # Handle other Orca errors clearly
