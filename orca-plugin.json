@@ -1,0 +1,46 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "agy-quota",
+  "name": "AGY Quota",
+  "version": "0.1.0",
+  "description": "Passive Antigravity CLI (agy) quota monitor for Orca's status bar and sidebar, with opt-in manual refresh and zero background polling.",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "main": "src/worker.ts",
+  "capabilities": [],
+  "contributes": {
+    "statusBarItems": [
+      {
+        "id": "agy-quota-bar",
+        "icon": "gauge",
+        "text": "AGY sin lectura",
+        "tone": "neutral",
+        "tooltip": "Antigravity CLI quota — sin lectura todavía",
+        "command": "agy-quota.openPanel"
+      }
+    ],
+    "panels": [
+      {
+        "id": "agy-quota-panel",
+        "title": "AGY Quota",
+        "icon": "gauge",
+        "ui": "components",
+        "entry": "src/panel.tsx"
+      }
+    ],
+    "commands": [
+      {
+        "id": "agy-quota.openPanel",
+        "title": "AGY Quota: Toggle Sidebar",
+        "action": "sidebar.right.toggle"
+      },
+      {
+        "id": "agy-quota.refresh",
+        "title": "AGY Quota: Refresh"
+      }
+    ]
+  }
+}
